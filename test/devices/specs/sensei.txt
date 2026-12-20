@@ -1,0 +1,153 @@
+:1038:1361 SteelSeries Sensei
+
+# ==== Sensitivity 1 ====
+
+--sensitivity1 90
+< 03 00 |
+  03 01
+  01
+
+< 03 00 |
+  09 00
+
+--sensitivity1 1620
+< 03 00 |
+  03 01
+  12
+
+< 03 00 |
+  09 00
+
+--sensitivity1 5670
+< 03 00 |
+  03 01
+  3F
+
+< 03 00 |
+  09 00
+
+# ==== Sensitivity 2 ====
+
+--sensitivity2 90
+< 03 00 |
+  03 02
+  01
+
+< 03 00 |
+  09 00
+
+--sensitivity2 3240
+< 03 00 |
+  03 02
+  24
+
+< 03 00 |
+  09 00
+
+--sensitivity2 5670
+< 03 00 |
+  03 02
+  3F
+
+< 03 00 |
+  09 00
+
+# ==== Polling rate ====
+
+--polling-rate 125
+< 03 00 |
+  04 00
+  04
+
+< 03 00 |
+  09 00
+
+--polling-rate 250
+< 03 00 |
+  04 00
+  03
+
+< 03 00 |
+  09 00
+
+--polling-rate 500
+< 03 00 |
+  04 00
+  02
+
+< 03 00 |
+  09 00
+
+--polling-rate 1000
+< 03 00 |
+  04 00
+  01
+
+< 03 00 |
+  09 00
+
+# ==== LED Brightness ====
+
+--led-brightness off
+< 03 00 |
+  05 01
+  01
+
+< 03 00 |
+  09 00
+
+--led-brightness low
+< 03 00 |
+  05 01
+  02
+
+< 03 00 |
+  09 00
+
+--led-brightness medium
+< 03 00 |
+  05 01
+  03
+
+< 03 00 |
+  09 00
+
+--led-brightness high
+< 03 00 |
+  05 01
+  04
+
+< 03 00 |
+  09 00
+
+# ==== Light effect ====
+
+--light-effect steady
+< 03 00 |
+  07 01
+  01
+
+< 03 00 |
+  09 00
+
+--light-effect breath
+< 03 00 |
+  07 01
+  03
+
+< 03 00 |
+  09 00
+
+--light-effect trigger
+< 03 00 |
+  07 01
+  05
+
+< 03 00 |
+  09 00
+
+# ==== Firmware version ====
+
+--firmware-version
+< 03 00 |
+  10 00
