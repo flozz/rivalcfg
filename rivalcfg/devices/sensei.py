@@ -126,16 +126,52 @@ _ONBOARD_FOLLOWUP_COMMANDS = [
 ]
 
 
+def _read_onboard_profile(mouse):
+    """Read the current onboard profile from the mouse.
+
+    Sends the "read profile" command on the command report (id 0x03,
+    subcommand 0x01), which loads the profile into the profile report
+    buffer (id 0x05), then reads that report.
+
+    :param mouse: The :class:`rivalcfg.mouse.Mouse` instance.
+    :returns: The 1024 bytes profile payload, or ``None`` if the profile
+              could not be read (e.g. dry-run/fake device).
+    :rtype: bytes | None
+    """
+    try:
+        mouse._hid_write(
+            report_type=usbhid.HID_REPORT_TYPE_FEATURE,
+            report_id=0x03,
+            data=[0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00],
+        )
+        mouse._hid_device.get_feature_report(0x03, 8)
+        response = mouse._hid_device.get_feature_report(0x05, 1025)
+        blob = bytes(response)
+        if blob[0] == 0x05 and any(blob[1:]):
+            return blob[1:]
+    except Exception:
+        pass
+    return None
+
+
 def _onboard_profile_process(mouse, setting_info, *args):
     """Build the onboard profile blob (feature report id 0x05 payload) with
     the given setting applied.
 
-    The blob is kept per mouse instance so that setting several onboard
-    profile fields in a row does not reset the previously set ones.
+    The blob is read back from the mouse on first use (read-modify-write),
+    so that setting an onboard profile field does not reset the other
+    fields to their factory defaults. The blob is then kept per mouse
+    instance so that setting several onboard profile fields in a row does
+    not reset the previously set ones. If the profile cannot be read back
+    (e.g. fake device in dry-run mode), the built-in default profile is
+    used.
     """
-    blob = mouse.__dict__.setdefault(
-        "_onboard_profile_blob", bytearray(_ONBOARD_PROFILE_TEMPLATE)
-    )
+    if "_onboard_profile_blob" not in mouse.__dict__:
+        read_back = _read_onboard_profile(mouse)
+        mouse.__dict__["_onboard_profile_blob"] = bytearray(
+            read_back if read_back is not None else _ONBOARD_PROFILE_TEMPLATE
+        )
+    blob = mouse.__dict__["_onboard_profile_blob"]
     field = _ONBOARD_FIELDS[setting_info["_onboard_field"]]
     offset = field["offset"]
     fmt = field["format"]
