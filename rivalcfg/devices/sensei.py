@@ -1,4 +1,183 @@
-from .. import usbhid
+from .. import usbhid, handlers
+
+# Onboard profile blob (feature report id 0x05, 1025 bytes on the wire including
+# the report id). The device expects the whole profile to be written at once
+# with the following sequence on the command report (id 0x03) around it:
+#
+#   SET_REPORT feature rid=0x03 10 00 00 00 00 00 00   (init)
+#   SET_REPORT feature rid=0x03 02 00 00 00 00 00 00   (init)
+#   SET_REPORT feature rid=0x03 04 00 00 00 00 00 00   (init)
+#   SET_REPORT feature rid=0x03 00 00 00 00 00 00 00   (init)
+#   SET_REPORT feature rid=0x03 00 00 08 00 00 00 00   (prepare profile write)
+#   SET_REPORT feature rid=0x05 <blob>
+#   GET_REPORT feature rid=0x03 (drain: the device only accepts the commit
+#                                 right after a read)
+#   SET_REPORT feature rid=0x03 00 00 08 01 00 00 00   (commit)
+#   SET_REPORT feature rid=0x05 <1025 zero bytes>     (clear buffer: the
+#                                 profile is only stored to the internal
+#                                 memory when the buffer is cleared)
+#   GET_REPORT feature rid=0x03
+#
+# Layout of the 1024 bytes payload (offsets relative to the payload start,
+# i.e. without the report id byte):
+#
+#   0x01..0x10  profile name (16 bytes)
+#   0x17        wheel LED: r, g, b, mode
+#   0x1B        logo LED: r, g, b, mode
+#   0x1F        LCD contrast
+#   0x20        LCD brightness
+#   0x34..0x3D  CPI preset 1: x (u16le), y (u16le), LED r, g, b, mode, pad
+#   0x3D..0x46  CPI preset 2: same layout
+#   0xC8        LCD display flag (0x01 = show the bitmap)
+#   0xC9..0x2C8 LCD bitmap (512 bytes, 128x32 pixels, 1 bit per pixel)
+#
+# This is the "Default" profile as written by the official SteelSeries GG
+# software.
+_ONBOARD_PROFILE_TEMPLATE = bytes.fromhex(
+    "0044656661756c74000000000000000000000800000101ffc800ffffc800ff0505000000000000000000000000000000"
+    "0000000040064006000000ff00800c800cffc800ff001000000000000000000000000000000000000000000000000000"
+    "00000000000001000000000000020000000000000400000000000008000000000000100000000000024e000000000002"
+    "4b0000000000090000000000000101000000000001ff0000000000000000000000000000000000000000000000000000"
+    "000000000000000001000000000000000000008000000000000000000000000000000000000000000000000000000000"
+    "000000000000000000000000000000000000000000808080000000000000000000000000000000000000000000000000"
+    "000000000000000000000080c0c080000000000000000000000000000000000000000000000000000000000c1edeecf0"
+    "78b89fdf9fb878f0e0c00000c0e0f0381818387060401818ffffff1818c0e0f03818181838f0e0c000c0e0f038181818"
+    "38f0e0c000ffffff00e0f0f8f83838387878706000c0e0f0f87838383878f0e0c000f8f8f8f8f078383800f9fbfbf900"
+    "c0e0f0f87838383878f0e0c000e0f0f8f83838387878706000020707071f3f78f2efcdd8cdeff2783f1f07003071f3e3"
+    "c7c6c6ee7c3800007fffffc0c01f3f7fe3c3c3c3c3e37331001f3f7fe3c3c3c3c3e3733100ffffff003173f7f7e7e7e7"
+    "fe7e7e3c001f3f7f7ff7e7e7e7f7f7773300ffffffff0000000000ffffffff001f3f7f7ff7e7e7e7f7f77733003173f7"
+    "f7e7e7e7fe7e7e3c00000000000000000000010101000000000000000000000000000000000000000000000000000000"
+    "000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
+    "000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
+    "000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
+    "000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
+    "000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
+    "000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
+    "000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
+    "000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
+    "00000000000000000000000000000000"
+)
+
+# Offsets (in the payload, without the report id) and formats of the fields
+# of the onboard profile blob that can be set through rivalcfg.
+_ONBOARD_FIELDS = {
+    "wheel_led_color": {"offset": 0x17, "format": "rgb"},
+    "logo_led_color": {"offset": 0x1B, "format": "rgb"},
+    "cpi1_led_color": {"offset": 0x38, "format": "rgb"},
+    "cpi2_led_color": {"offset": 0x41, "format": "rgb"},
+    "lcd_contrast": {"offset": 0x1F, "format": "byte"},
+    "lcd_brightness": {"offset": 0x20, "format": "byte"},
+    "lcd_display": {"offset": 0xC8, "format": "byte"},
+    "lcd_image": {"offset": 0xC9, "format": "bytes"},
+}
+
+_RID3 = usbhid.HID_REPORT_TYPE_FEATURE
+
+
+def _rid3_cmd(payload7):
+    """Build a command report (id 0x03) entry."""
+    return {
+        "report_type": _RID3,
+        "report_id": 0x03,
+        "command": list(payload7),
+    }
+
+
+_RID3_DRAIN = {"get_feature_report": [0x03, 8]}
+
+
+def _rid3_cmd_seq(payload7):
+    """A command report (id 0x03) write followed by a read of the same report:
+    the device processes one command at a time and expects the host to read
+    the report status between two commands."""
+    return [_rid3_cmd(payload7), _RID3_DRAIN]
+
+
+# Commands sent before the profile blob is written (device init + prepare).
+_ONBOARD_PRE_COMMANDS = [
+    cmd
+    for payload in [
+        [0x10, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00],
+        [0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00],
+        [0x04, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00],
+        [0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00],
+        [0x00, 0x00, 0x08, 0x00, 0x00, 0x00, 0x00],
+    ]
+    for cmd in _rid3_cmd_seq(payload)
+]
+
+# Commands sent after the profile blob has been written: read the command
+# report (the device only accepts the commit right after a read), commit the
+# profile to the internal memory of the mouse, then clear the profile buffer
+# (the profile is only stored when the buffer is cleared).
+_ONBOARD_FOLLOWUP_COMMANDS = [
+    _RID3_DRAIN,
+    *_rid3_cmd_seq([0x00, 0x00, 0x08, 0x01, 0x00, 0x00, 0x00]),
+    {
+        "report_type": _RID3,
+        "report_id": 0x05,
+        "command": [0x00] * 1024,
+        "packet_length": 1024,
+    },
+    _RID3_DRAIN,
+]
+
+
+def _onboard_profile_process(mouse, setting_info, *args):
+    """Build the onboard profile blob (feature report id 0x05 payload) with
+    the given setting applied.
+
+    The blob is kept per mouse instance so that setting several onboard
+    profile fields in a row does not reset the previously set ones.
+    """
+    blob = mouse.__dict__.setdefault(
+        "_onboard_profile_blob", bytearray(_ONBOARD_PROFILE_TEMPLATE)
+    )
+    field = _ONBOARD_FIELDS[setting_info["_onboard_field"]]
+    offset = field["offset"]
+    fmt = field["format"]
+    if fmt == "rgb":
+        red, green, blue = handlers.rgbcolor.process_value(setting_info, args[0])
+        blob[offset : offset + 4] = bytes([red, green, blue, 0xFF])
+    elif fmt == "byte":
+        value = args[0]
+        if not isinstance(value, int):
+            value = setting_info["choices"][value]
+        blob[offset] = value
+    elif fmt == "bytes":
+        if args[0] is None:
+            # Reset to a blank image
+            blob[offset : offset + setting_info["length"]] = bytes(
+                setting_info["length"]
+            )
+        else:
+            data = handlers.file_bytes.process_value(setting_info, args[0])
+            blob[offset : offset + len(data)] = bytes(data)
+    else:
+        raise ValueError("Unknown onboard profile field format: %s" % fmt)
+    return list(blob)
+
+
+def _onboard_setting(name, label, description, cli, value_type, default, **extra):
+    """Generate an onboard profile setting dict."""
+    setting = {
+        "label": label,
+        "description": description,
+        "cli": cli,
+        "report_type": usbhid.HID_REPORT_TYPE_FEATURE,
+        "report_id": 0x05,
+        "command": [],
+        "packet_length": 1024,
+        "value_type": value_type,
+        "value_processor": _onboard_profile_process,
+        "_onboard_field": name,
+        "pre_commands": _ONBOARD_PRE_COMMANDS,
+        "followup_commands": _ONBOARD_FOLLOWUP_COMMANDS,
+        "default": default,
+    }
+    setting.update(extra)
+    return setting
+
 
 profile = {
     "name": "SteelSeries Sensei",
@@ -109,6 +288,80 @@ profile = {
             "button_field_length": 3,
             "default": "buttons(button1=button1; button2=button2; button3=button3; button4=button4; button5=button5; button6=PageDown; button7=PageUp; button8=dpi; layout=qwerty)",
         },
+        #
+        # Onboard profile settings (LCD display and per-DPI-preset LED
+        # backlight). Each of them rewrites the whole onboard profile blob
+        # (feature report id 0x05) and commits it to the mouse internal
+        # memory.
+        #
+        "wheel_led_color": _onboard_setting(
+            "wheel_led_color",
+            "Wheel LED color",
+            "Set the color of the wheel LED",
+            ["--wheel-color"],
+            "rgbcolor",
+            "#FFC800",
+        ),
+        "logo_led_color": _onboard_setting(
+            "logo_led_color",
+            "Logo LED color",
+            "Set the color of the logo LED",
+            ["--logo-color"],
+            "rgbcolor",
+            "#FFC800",
+        ),
+        "cpi1_led_color": _onboard_setting(
+            "cpi1_led_color",
+            "CPI preset 1 LED color",
+            "Set the backlight color shown when CPI preset 1 is active",
+            ["--cpi1-led-color"],
+            "rgbcolor",
+            "#000000",
+        ),
+        "cpi2_led_color": _onboard_setting(
+            "cpi2_led_color",
+            "CPI preset 2 LED color",
+            "Set the backlight color shown when CPI preset 2 is active",
+            ["--cpi2-led-color"],
+            "rgbcolor",
+            "#FFC800",
+        ),
+        "lcd_contrast": _onboard_setting(
+            "lcd_contrast",
+            "LCD contrast",
+            "Set the contrast of the LCD display",
+            ["--lcd-contrast"],
+            "choice",
+            5,
+            choices={1: 0x01, 2: 0x02, 3: 0x03, 4: 0x04, 5: 0x05},
+        ),
+        "lcd_brightness": _onboard_setting(
+            "lcd_brightness",
+            "LCD brightness",
+            "Set the brightness of the LCD display",
+            ["--lcd-brightness-level"],
+            "choice",
+            5,
+            choices={1: 0x01, 2: 0x02, 3: 0x03, 4: 0x04, 5: 0x05},
+        ),
+        "lcd_display": _onboard_setting(
+            "lcd_display",
+            "LCD display",
+            "Enable or disable the LCD display",
+            ["--lcd-display"],
+            "choice",
+            "on",
+            choices={"on": 0x01, "off": 0x00},
+        ),
+        "lcd_image": _onboard_setting(
+            "lcd_image",
+            "LCD image",
+            "Set the image shown on the LCD display (raw 128x32 1bpp bitmap, 512 bytes)",
+            ["--lcd-image"],
+            "file_bytes",
+            None,
+            length=512,
+        ),
     },
     "save_command": {
         "report_type": usbhid.HID_REPORT_TYPE_FEATURE,

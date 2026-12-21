@@ -170,8 +170,20 @@ class FakeDevice:
     def error(self):
         raise NotImplementedError()
 
-    def get_feature_report(self):
-        raise NotImplementedError()
+    def get_feature_report(self, report_num, max_length):
+        """Simulate reading a feature report from an HID device.
+
+        :param int report_num: The report id to read.
+        :param int max_length: The maximum number of bytes to read.
+
+        :rtype: list(int)
+
+        >>> from rivalcfg.usbhid import FakeDevice
+        >>> dev = FakeDevice()
+        >>> dev.get_feature_report(0x03, 8)
+        [3, 0, 0, 0, 0, 0, 0, 0]
+        """
+        return [report_num] + [0] * (max_length - 1)
 
     def get_manufacturer_string(self):
         raise NotImplementedError()
