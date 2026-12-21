@@ -65,6 +65,9 @@ _ONBOARD_FIELDS = {
     "logo_led_color": {"offset": 0x1B, "format": "rgb"},
     "cpi1_led_color": {"offset": 0x38, "format": "rgb"},
     "cpi2_led_color": {"offset": 0x41, "format": "rgb"},
+    "cpi1": {"offset": 0x34, "format": "dpi"},
+    "cpi2": {"offset": 0x3D, "format": "dpi"},
+    "lift_detection": {"offset": 0x46, "format": "u16le"},
     "lcd_contrast": {"offset": 0x1F, "format": "byte"},
     "lcd_brightness": {"offset": 0x20, "format": "byte"},
     "lcd_display": {"offset": 0xC8, "format": "byte"},
@@ -144,6 +147,14 @@ def _onboard_profile_process(mouse, setting_info, *args):
         if not isinstance(value, int):
             value = setting_info["choices"][value]
         blob[offset] = value
+    elif fmt == "u16le":
+        value = int(args[0])
+        blob[offset : offset + 2] = value.to_bytes(2, "little")
+    elif fmt == "dpi":
+        # CPI preset: x and y are both set to the given raw DPI value (u16le)
+        value = int(args[0])
+        blob[offset : offset + 2] = value.to_bytes(2, "little")
+        blob[offset + 2 : offset + 4] = value.to_bytes(2, "little")
     elif fmt == "bytes":
         if args[0] is None:
             # Reset to a blank image
@@ -325,6 +336,36 @@ profile = {
             ["--cpi2-led-color"],
             "rgbcolor",
             "#FFC800",
+        ),
+        "cpi1": _onboard_setting(
+            "cpi1",
+            "CPI preset 1 (onboard profile)",
+            "Set DPI of CPI preset 1 in the onboard profile (raw value)",
+            ["--cpi1"],
+            "range",
+            1600,
+            input_range=[90, 5670, 1],
+            output_range=[90, 5670, 1],
+        ),
+        "cpi2": _onboard_setting(
+            "cpi2",
+            "CPI preset 2 (onboard profile)",
+            "Set DPI of CPI preset 2 in the onboard profile (raw value)",
+            ["--cpi2"],
+            "range",
+            3200,
+            input_range=[90, 5670, 1],
+            output_range=[90, 5670, 1],
+        ),
+        "lift_detection": _onboard_setting(
+            "lift_detection",
+            "Lift detection threshold (onboard profile)",
+            "Set the lift detection threshold in the onboard profile (lower = less lift-off distance)",
+            ["--lift"],
+            "range",
+            16,
+            input_range=[1, 16, 1],
+            output_range=[1, 16, 1],
         ),
         "lcd_contrast": _onboard_setting(
             "lcd_contrast",
