@@ -247,6 +247,7 @@ def _generate_profiles():
         rival600,
         rival650,
         rival700,
+        sensei,
         sensei310,
         sensei_raw,
         sensei_ten,

@@ -313,6 +313,26 @@ class Mouse:
         if "RIVALCFG_DEBUG_NO_COMMAND_DELAY" not in os.environ:
             time.sleep(self._command_approve_delay)
 
+    def _exec_aux_command(self, command):
+        """Execute an auxiliary command (used by the ``pre_commands`` and
+        ``followup_commands`` of a setting).
+
+        :param dict command: Either ``{"get_feature_report": [report_id,
+                              length]}`` to read a feature report, or a dict
+                              with ``report_type``, ``report_id``, ``command``
+                              and ``packet_length`` keys to write a report.
+        """
+        if "get_feature_report" in command:
+            report_id, length = command["get_feature_report"]
+            self._hid_device.get_feature_report(report_id, length)
+        else:
+            self._hid_write(
+                report_type=command.get("report_type", usbhid.HID_REPORT_TYPE_FEATURE),
+                report_id=command.get("report_id", 0x00),
+                data=command.get("command", []),
+                packet_length=command.get("packet_length", 0),
+            )
+
     def __getattr__(self, name):
         # Handle every set_xxx methods generated from device's profiles
 
@@ -344,22 +364,44 @@ class Mouse:
         if "packet_length" in setting_info:
             packet_length = setting_info["packet_length"]
 
+        report_id = 0x00
+        if "report_id" in setting_info:
+            report_id = setting_info["report_id"]
+
         suffix = []
         if "command_suffix" in setting_info:
             suffix = setting_info["command_suffix"]
 
+        followup_commands = []
+        if "followup_commands" in setting_info:
+            followup_commands = setting_info["followup_commands"]
+
+        pre_commands = []
+        if "pre_commands" in setting_info:
+            pre_commands = setting_info["pre_commands"]
+
         def _exec_command(*args):
             data = []
-            if handler_name:
+            if "value_processor" in setting_info:
+                data = setting_info["value_processor"](self, setting_info, *args)
+            elif handler_name:
                 data = getattr(handlers, handler_name).process_value(
                     setting_info, *args
                 )
+            # Pre commands (executed before the main write)
+            for pre in pre_commands:
+                self._exec_aux_command(pre)
             # Write data to the device
             self._hid_write(
                 report_type=setting_info["report_type"],
+                report_id=report_id,
                 data=helpers.merge_bytes(setting_info["command"], data, suffix),
                 packet_length=packet_length,
             )
+            # Followup commands (e.g. read a feature report, then send a
+            # commit command)
+            for followup in followup_commands:
+                self._exec_aux_command(followup)
             # Readback when required
             response = None
             if "readback_length" in setting_info and setting_info["readback_length"]:
